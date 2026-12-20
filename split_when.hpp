@@ -65,9 +65,9 @@ struct split_by_view : view_interface<split_by_view<V, Pred>> {
 
   struct outer_iterator {
     split_by_view* parent_ = nullptr;
-    bool exhausted_ = true;
-    constexpr outer_iterator(split_by_view* parent, bool exhausted)
-      : parent_(parent), exhausted_(exhausted) { }
+    bool has_segment_ = false;
+    constexpr outer_iterator(split_by_view* parent, bool has_segment)
+      : parent_(parent), has_segment_(has_segment) { }
 
     using iterator_concept = input_iterator_tag;
     using difference_type = range_difference_t<V>;
@@ -99,17 +99,17 @@ struct split_by_view : view_interface<split_by_view<V, Pred>> {
     operator++() {
       auto& current = *parent_->current_;
       const auto end = ranges::end(parent_->base_);
-      exhausted_ = true;
+      has_segment_ = false;
       // Find the next delimiter.
       current = ranges::find_if(std::move(current), end, std::ref(*parent_->pred_));
-      // No delimiter was found: the piece we were on was the last one.
+      // No delimiter was found: the segment we were on was the last one.
       if (current == end)
         return *this;
 
-      // Skip the entire delimiter run. A piece follows it: a non-empty one, or the
+      // Skip the entire delimiter run. A segment follows it: a non-empty one, or the
       // trailing empty one if the run reached the end of the source.
       current = ranges::find_if_not(std::move(current), end, std::ref(*parent_->pred_));
-      exhausted_ = false;
+      has_segment_ = true;
       return *this;
     }
 
@@ -119,8 +119,8 @@ struct split_by_view : view_interface<split_by_view<V, Pred>> {
     }
 
     friend constexpr bool
-    operator==(const outer_iterator& x, default_sentinel_t) {
-      return x.exhausted_;
+    operator==(const outer_iterator& x, default_sentinel_t) noexcept {
+      return !x.has_segment_;
     }
   };
 
@@ -151,8 +151,8 @@ struct split_by_view : view_interface<split_by_view<V, Pred>> {
   constexpr auto
   begin() {
     current_ = ranges::begin(base_);
-    // An empty source has no pieces; otherwise the first piece exists (it may be empty).
-    return outer_iterator{this, *current_ == ranges::end(base_)};
+    // An empty source has no segments; otherwise the first segment exists (it may be empty).
+    return outer_iterator{this, *current_ != ranges::end(base_)};
   }
 
   constexpr default_sentinel_t
