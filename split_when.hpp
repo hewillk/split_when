@@ -99,12 +99,13 @@ struct split_by_view : view_interface<split_by_view<V, Pred>> {
     operator++() {
       auto& current = *parent_->current_;
       const auto end = ranges::end(parent_->base_);
-      has_segment_ = false;
       // Find the next delimiter.
       current = ranges::find_if(std::move(current), end, std::ref(*parent_->pred_));
       // No delimiter was found: the segment we were on was the last one.
-      if (current == end)
+      if (current == end) {
+        has_segment_ = false;
         return *this;
+      }
 
       // Skip the entire delimiter run. A segment follows it: a non-empty one, or the
       // trailing empty one if the run reached the end of the source.
