@@ -166,6 +166,7 @@ template<view V, indirect_unary_predicate<iterator_t<V>> Pred>
 struct split_by_view<V, Pred> : view_interface<split_by_view<V, Pred>> {
   V base_ = V();
   __detail::__box<Pred> pred_;
+  __detail::__non_propagating_cache<subrange<iterator_t<V>>> cached_next_;
 
   constexpr subrange<iterator_t<V>>
   find_next(iterator_t<V> it) {
@@ -272,7 +273,9 @@ struct split_by_view<V, Pred> : view_interface<split_by_view<V, Pred>> {
 
   constexpr iterator
   begin() {
-    return iterator(this, ranges::begin(base_), find_next(ranges::begin(base_)));
+    if (!cached_next_)
+      cached_next_ = find_next(ranges::begin(base_));
+    return {this, ranges::begin(base_), *cached_next_};
   }
 
   constexpr auto
