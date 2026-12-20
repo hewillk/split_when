@@ -1,17 +1,18 @@
+#include <functional>
 #include <ranges>
 
 namespace std::ranges {
 
 template<view V, indirect_unary_predicate<iterator_t<V>> Pred>
   requires input_range<V>
-struct split_when_view : view_interface<split_when_view<V, Pred>> {
+struct split_by_view : view_interface<split_by_view<V, Pred>> {
   V base_ = V();
   __detail::__box<Pred> pred_;
   __detail::__non_propagating_cache<iterator_t<V>> current_;
 
   struct inner_iterator {
-    split_when_view* parent_ = nullptr;
-    constexpr explicit inner_iterator(split_when_view* parent) : parent_(parent) { }
+    split_by_view* parent_ = nullptr;
+    constexpr explicit inner_iterator(split_by_view* parent) : parent_(parent) { }
 
     using iterator_concept = input_iterator_tag;
     using difference_type = range_difference_t<V>;
@@ -63,16 +64,17 @@ struct split_when_view : view_interface<split_when_view<V, Pred>> {
   };
 
   struct outer_iterator {
-    split_when_view* parent_ = nullptr;
-    bool trailing_empty_ = false;
-    constexpr explicit outer_iterator(split_when_view* parent) : parent_(parent) { }
+    split_by_view* parent_ = nullptr;
+    bool exhausted_ = true;
+    constexpr outer_iterator(split_by_view* parent, bool exhausted)
+      : parent_(parent), exhausted_(exhausted) { }
 
     using iterator_concept = input_iterator_tag;
     using difference_type = range_difference_t<V>;
 
     struct value_type : view_interface<value_type> {
-      split_when_view* parent_;  // exposition only
-      constexpr explicit value_type(split_when_view* parent) : parent_(parent) { }
+      split_by_view* parent_;  // exposition only
+      constexpr explicit value_type(split_by_view* parent) : parent_(parent) { }
 
       constexpr inner_iterator
       begin() const noexcept {
@@ -95,29 +97,19 @@ struct split_when_view : view_interface<split_when_view<V, Pred>> {
 
     constexpr outer_iterator&
     operator++() {
-      if (trailing_empty_) {
-        trailing_empty_ = false;
-        return *this;
-      }
-
       auto& current = *parent_->current_;
       const auto end = ranges::end(parent_->base_);
-
+      exhausted_ = true;
       // Find the next delimiter.
-      while (current != end && !invoke(*parent_->pred_, *current))
-        ++current;
-      // No delimiter was found.
+      current = ranges::find_if(std::move(current), end, std::ref(*parent_->pred_));
+      // No delimiter was found: the piece we were on was the last one.
       if (current == end)
         return *this;
-      // Skip the entire delimiter run.
-      do
-        ++current;
-      while (current != end && invoke(*parent_->pred_, *current));
 
-      // Preserve a trailing empty subrange.
-      if (current == end)
-        trailing_empty_ = true;
-
+      // Skip the entire delimiter run. A piece follows it: a non-empty one, or the
+      // trailing empty one if the run reached the end of the source.
+      current = ranges::find_if_not(std::move(current), end, std::ref(*parent_->pred_));
+      exhausted_ = false;
       return *this;
     }
 
@@ -128,15 +120,15 @@ struct split_when_view : view_interface<split_when_view<V, Pred>> {
 
     friend constexpr bool
     operator==(const outer_iterator& x, default_sentinel_t) {
-      return *x.parent_->current_ == ranges::end(x.parent_->base_) && !x.trailing_empty_;
+      return x.exhausted_;
     }
   };
 
-  split_when_view()
+  split_by_view()
     requires default_initializable<V> && default_initializable<Pred>
   = default;
 
-  constexpr explicit split_when_view(V base, Pred pred)
+  constexpr explicit split_by_view(V base, Pred pred)
     : base_(std::move(base)), pred_(std::move(pred)) { }
 
   constexpr V
@@ -159,7 +151,8 @@ struct split_when_view : view_interface<split_when_view<V, Pred>> {
   constexpr auto
   begin() {
     current_ = ranges::begin(base_);
-    return outer_iterator{this};
+    // An empty source has no pieces; otherwise the first piece exists (it may be empty).
+    return outer_iterator{this, *current_ == ranges::end(base_)};
   }
 
   constexpr default_sentinel_t
@@ -170,27 +163,28 @@ struct split_when_view : view_interface<split_when_view<V, Pred>> {
 
 template<view V, indirect_unary_predicate<iterator_t<V>> Pred>
   requires forward_range<V>
-struct split_when_view<V, Pred> : view_interface<split_when_view<V, Pred>> {
+struct split_by_view<V, Pred> : view_interface<split_by_view<V, Pred>> {
   V base_ = V();
   __detail::__box<Pred> pred_;
 
   constexpr subrange<iterator_t<V>>
   find_next(iterator_t<V> it) {
-    auto b = ranges::find_if(it, ranges::end(base_), std::ref(*pred_));
-    if (b == ranges::end(base_))
+    const auto end = ranges::end(base_);
+    auto b = ranges::find_if(it, end, std::ref(*pred_));
+    if (b == end)
       return {b, b};
-    auto e = ranges::find_if_not(b, ranges::end(base_), std::ref(*pred_));
+    auto e = ranges::find_if_not(b, end, std::ref(*pred_));
     return {b, e};
   }
 
   struct iterator {
-    split_when_view* parent_ = nullptr;
+    split_by_view* parent_ = nullptr;
     iterator_t<V> current_ = iterator_t<V>();
     subrange<iterator_t<V>> next_ = subrange<iterator_t<V>>();
     bool trailing_empty_ = false;
 
-    constexpr iterator(split_when_view& parent, iterator_t<V> current, subrange<iterator_t<V>> next)
-      : parent_(std::addressof(parent)), current_(std::move(current)), next_(std::move(next)) { }
+    constexpr iterator(split_by_view* parent, iterator_t<V> current, subrange<iterator_t<V>> next)
+      : parent_(parent), current_(current), next_(next) { }
 
     using iterator_concept = forward_iterator_tag;
     using iterator_category = input_iterator_tag;
@@ -212,9 +206,10 @@ struct split_when_view<V, Pred> : view_interface<split_when_view<V, Pred>> {
     constexpr iterator&
     operator++() {
       current_ = next_.begin();
-      if (current_ != ranges::end(parent_->base_)) {
+      const auto end = ranges::end(parent_->base_);
+      if (current_ != end) {
         current_ = next_.end();
-        if (current_ == ranges::end(parent_->base_)) {
+        if (current_ == end) {
           // The input ends with a delimiter run: one more (empty) piece.
           trailing_empty_ = true;
           next_ = {current_, current_};
@@ -240,7 +235,7 @@ struct split_when_view<V, Pred> : view_interface<split_when_view<V, Pred>> {
 
   struct sentinel {
     sentinel_t<V> end_ = sentinel_t<V>();
-    constexpr explicit sentinel(split_when_view& parent) : end_(ranges::end(parent.base_)) { }
+    constexpr explicit sentinel(sentinel_t<V> end) : end_(end) { }
 
     sentinel() = default;
 
@@ -251,11 +246,11 @@ struct split_when_view<V, Pred> : view_interface<split_when_view<V, Pred>> {
   };
 
  public:
-  split_when_view()
+  split_by_view()
     requires std::default_initializable<V> && std::default_initializable<Pred>
   = default;
 
-  constexpr explicit split_when_view(V base, Pred pred)
+  constexpr explicit split_by_view(V base, Pred pred)
     : base_(std::move(base)), pred_(std::move(pred)) { }
 
   constexpr V
@@ -277,19 +272,37 @@ struct split_when_view<V, Pred> : view_interface<split_when_view<V, Pred>> {
 
   constexpr iterator
   begin() {
-    return iterator{*this, ranges::begin(base_), find_next(ranges::begin(base_))};
+    return iterator(this, ranges::begin(base_), find_next(ranges::begin(base_)));
   }
 
   constexpr auto
   end() {
     if constexpr (common_range<V>)
-      return iterator{*this, ranges::end(base_), {}};
+      return iterator(this, ranges::end(base_), {});
     else
-      return sentinel{*this};
+      return sentinel(ranges::end(base_));
   }
 };
 
 template<class R, class Pred>
-split_when_view(R&&, Pred) -> split_when_view<views::all_t<R>, Pred>;
+split_by_view(R&&, Pred) -> split_by_view<views::all_t<R>, Pred>;
+
+namespace views {
+
+struct SplitBy : __adaptor::_RangeAdaptor<SplitBy> {
+  template<viewable_range R, class Pred>
+    requires requires { split_by_view(std::declval<R>(), std::declval<Pred>()); }
+  constexpr auto
+  operator()(R&& r, Pred&& pred) const {
+    return split_by_view(std::forward<R>(r), std::forward<Pred>(pred));
+  }
+
+  using _RangeAdaptor<SplitBy>::operator();
+  static constexpr int _S_arity = 2;
+  static constexpr bool _S_has_simple_extra_args = true;
+};
+
+inline constexpr SplitBy split_by;
+}  // namespace views
 
 }  // namespace std::ranges
