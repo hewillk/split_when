@@ -99,16 +99,11 @@ struct split_by_view : view_interface<split_by_view<V, Pred>> {
     operator++() {
       auto& current = *parent_->current_;
       const auto end = ranges::end(parent_->base_);
-      // Find the next delimiter.
       current = ranges::find_if(std::move(current), end, std::ref(*parent_->pred_));
-      // No delimiter was found: the segment we were on was the last one.
       if (current == end) {
         has_segment_ = false;
         return *this;
       }
-
-      // Skip the entire delimiter run. A segment follows it: a non-empty one, or the
-      // trailing empty one if the run reached the end of the source.
       current = ranges::find_if_not(std::move(current), end, std::ref(*parent_->pred_));
       has_segment_ = true;
       return *this;
@@ -172,11 +167,11 @@ struct split_by_view<V, Pred> : view_interface<split_by_view<V, Pred>> {
   constexpr subrange<iterator_t<V>>
   find_next(iterator_t<V> it) {
     const auto end = ranges::end(base_);
-    auto b = ranges::find_if(it, end, std::ref(*pred_));
-    if (b == end)
-      return {b, b};
-    auto e = ranges::find_if_not(b, end, std::ref(*pred_));
-    return {b, e};
+    auto delim_begin = ranges::find_if(it, end, std::ref(*pred_));
+    if (delim_begin == end)
+      return {delim_begin, delim_begin};
+    auto delim_end = ranges::find_if_not(delim_begin, end, std::ref(*pred_));
+    return {delim_begin, delim_end};
   }
 
   struct iterator {
